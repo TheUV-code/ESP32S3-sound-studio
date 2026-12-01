@@ -59,7 +59,40 @@ Sound control panel (`mmsys.cpl`):
 * Don't make it the default device (system sounds would land in your measurements).
 * The Windows volume slider is reported in `status` but **not applied**, so the path stays bit-exact.
 
-## 4. Console cheat sheet
+## 4. Control panel (GUI)
+
+```
+pip install pyserial
+python host/lab_gui.py                 # finds the CP210x (UART) port and connects
+python host/lab_gui.py --port COM12
+```
+
+A desktop app (tkinter, no other dependencies) that drives the serial console
+for you:
+
+* **Routing**: preset buttons and the 2 x 8 output matrix (click a cell to
+  connect at 0 dB / disconnect, wheel = ±1 dB, right-click = type a gain).
+* **Generators** A and B: type, frequency / sweep range / impulse period, level.
+* **Strips** s0..s3 (tabs): input mix, gain, delay, polarity, mute, and the
+  effect chain: add effects, bypass, reorder, reset, remove, a slider or
+  selector per parameter, plus CPU and live gain reduction per effect.
+* **Scenes**: list, load, save, delete.
+* **Levels** of every node and both outputs (RMS bar, peak line, peak hold, clip
+  light), DSP load, stream state, clip and overflow counters.
+* A log of every command sent, and a command line for anything else.
+
+Sliders: drag; double-click = default; right-click = type a value (`2.5k`
+works); mouse wheel = fine steps (Ctrl+wheel inside a panel that scrolls,
+Shift = finer). A dragged slider sends only its latest value, so the console
+never falls behind.
+
+The app reads the board with `dump modules | state | live` (one line of JSON
+each), so it needs the firmware from this commit or later. Effect controls are
+generated from the module descriptions, so new modules appear without GUI
+changes. If the board restarts, the app reloads its setup. Close the app
+before using `lab_console.py` or `idf.py monitor` (one program per COM port).
+
+## 5. Console cheat sheet
 
 ```
 help                         all commands
@@ -104,6 +137,8 @@ scene save mytest            save the whole setup (routing, strips, chains, gens
 scene load mytest
 scene save boot              'boot' is loaded at power-up
 scene del mytest
+
+dump modules | state | live  one line of JSON (for host tools; 'live' = meters since the last 'dump live')
 ```
 
 Graph:
@@ -178,7 +213,7 @@ reverbs) need an allocation hook, planned for Phase 4. Dynamics modules can
 add a `readout()` that returns the block's gain reduction for the `chain`
 listing; `modules/dyn_util.h` has the shared detector and fast dB math.
 
-## 5. Measuring on Windows
+## 6. Measuring on Windows
 
 ```
 pip install numpy scipy sounddevice matplotlib pyserial
@@ -220,7 +255,7 @@ Windows buffering, timing and clock drift cancel out — use it for all effect
 measurements. REW (Room EQ Wizard) works the same way with its dual-channel
 "loopback as timing reference" mode.
 
-## 6. How the clocking works (and why)
+## 7. How the clocking works (and why)
 
 * While Windows streams to the speaker, the DSP task runs a 48-sample block each
   time 1 ms of speaker audio arrives — the whole chain is **locked to the USB host
@@ -238,7 +273,7 @@ measurements. REW (Room EQ Wizard) works the same way with its dual-channel
 Core 0: TinyUSB, UAC tasks, console. Core 1: DSP only.
 `status` shows DSP load as % of core 1 per 1 ms block.
 
-## 7. Roadmap
+## 8. Roadmap
 
 1. **Phase 1** — pass-through, routing, generators, meters, profiler. ✔ (verified on hardware)
 2. **Phase 2** — strip framework: per-strip chain of up to 8 modules with bypass, smoothed
@@ -250,6 +285,8 @@ Core 0: TinyUSB, UAC tasks, console. Core 1: DSP only.
    short convolution (partitioned FFT) using PSRAM.
 5. **Phase 5** — FFT analyzer streamed to the PC, spectral gate / noise reduction, vocoder.
 6. Optional — I2S codec for real mics/speakers, Wi-Fi web UI.
+
+Host tools: `lab_gui.py` control panel ✔.
 
 ## Files
 
@@ -265,4 +302,5 @@ main/generators.*      sine / log sweep / white / pink / impulse
 main/console_cmds.*    serial console
 host/lab_test.py       Windows measurement script
 host/lab_console.py    send console commands over the UART port from scripts
+host/lab_gui.py        control panel: buttons, sliders, meters over the console
 ```

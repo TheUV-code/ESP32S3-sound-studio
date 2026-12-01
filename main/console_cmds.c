@@ -665,6 +665,217 @@ usage:
 }
 
 /* ======================================================================== */
+/* dump: one-line JSON for host tools (host/lab_gui.py)                     */
+/* ======================================================================== */
+static void json_str(const char *s)
+{
+    putchar('"');
+    for (; s && *s; s++) {
+        if (*s == '"' || *s == '\\') {
+            putchar('\\');
+        }
+        putchar((unsigned char)*s < 0x20 ? ' ' : *s);
+    }
+    putchar('"');
+}
+
+/* Linear gain -> dB, or null for "not connected". */
+static void json_gain(float g)
+{
+    if (g == 0.0f) {
+        printf("null");
+    } else {
+        printf("%.2f", lin_to_db(fabsf(g)));
+    }
+}
+
+/* Linear level -> dBFS, floored so silence stays a number. */
+static void json_level(float x)
+{
+    printf("%.1f", x > 1e-8f ? lin_to_db(x) : -160.0f);
+}
+
+static void json_num(float v)
+{
+    printf("%.6g", isfinite(v) ? v : 0.0f);
+}
+
+static void dump_modules(void)
+{
+    static const char *const kinds[] = { "linear", "log", "step" };
+    printf("{\"modules\":[");
+    bool first = true;
+    for (int id = 1; id < AE_MOD_COUNT; id++) {
+        const ae_module_t *m = ae_module_get(id);
+        if (!m) {
+            continue;
+        }
+        printf("%s{\"id\":%d,\"name\":", first ? "" : ",", id);
+        first = false;
+        json_str(m->name);
+        printf(",\"help\":");
+        json_str(m->help);
+        printf(",\"readout\":%d,\"params\":[", m->readout != NULL);
+        for (int k = 0; k < m->n_params; k++) {
+            const ae_param_desc_t *d = &m->params[k];
+            printf("%s{\"name\":", k ? "," : "");
+            json_str(d->name);
+            printf(",\"unit\":");
+            json_str(d->unit ? d->unit : "");
+            printf(",\"min\":");
+            json_num(d->min);
+            printf(",\"max\":");
+            json_num(d->max);
+            printf(",\"def\":");
+            json_num(d->def);
+            printf(",\"kind\":\"%s\",\"choices\":", kinds[d->kind <= AE_PARAM_STEP ? d->kind : 0]);
+            if (d->choices) {
+                putchar('[');
+                for (int c = 0; d->choices[c]; c++) {
+                    if (c) {
+                        putchar(',');
+                    }
+                    json_str(d->choices[c]);
+                }
+                putchar(']');
+            } else {
+                printf("null");
+            }
+            putchar('}');
+        }
+        printf("]}");
+    }
+    printf("]}\n");
+}
+
+static void dump_state(void)
+{
+    static ae_params_t p;            // console task only
+    ae_get_params(&p);
+    printf("{\"nodes\":[");
+    for (int n = 0; n < AE_NUM_NODES; n++) {
+        printf("%s\"%s\"", n ? "," : "", ae_node_name(n));
+    }
+    printf("],\"max_delay\":%d,\"route_in\":[", AE_MAX_DELAY);
+    for (int st = 0; st < AE_NUM_STRIPS; st++) {
+        printf("%s[", st ? "," : "");
+        for (int src = 0; src < AE_NUM_SRC; src++) {
+            printf("%s", src ? "," : "");
+            json_gain(p.route_in[st][src]);
+        }
+        putchar(']');
+    }
+    printf("],\"route_out\":[");
+    for (int o = 0; o < AE_NUM_OUT; o++) {
+        printf("%s[", o ? "," : "");
+        for (int n = 0; n < AE_NUM_NODES; n++) {
+            printf("%s", n ? "," : "");
+            json_gain(p.route_out[o][n]);
+        }
+        putchar(']');
+    }
+    printf("],\"strips\":[");
+    for (int s = 0; s < AE_NUM_STRIPS; s++) {
+        const ae_strip_params_t *sp = &p.strip[s];
+        printf("%s{\"gain\":%.2f,\"inv\":%d,\"mute\":%d,\"delay\":%lu,\"chain\":[", s ? "," : "",
+               lin_to_db(sp->gain), sp->invert, sp->mute, (unsigned long)sp->delay);
+        int n = chain_length(sp->chain);
+        for (int i = 0; i < n; i++) {
+            const ae_slot_params_t *sl = &sp->chain[i];
+            const ae_module_t *m = ae_module_get(sl->type);
+            printf("%s{\"id\":%u,\"type\":", i ? "," : "", (unsigned)sl->id);
+            json_str(m->name);
+            printf(",\"on\":%d,\"p\":[", !sl->bypass);
+            for (int k = 0; k < m->n_params; k++) {
+                printf("%s", k ? "," : "");
+                json_num(sl->p[k]);
+            }
+            printf("]}");
+        }
+        printf("]}");
+    }
+    printf("],\"gens\":[");
+    for (int g = 0; g < AE_NUM_GEN; g++) {
+        const gen_config_t *c = &p.gen[g];
+        printf("%s{\"type\":\"%s\",\"level\":", g ? "," : "", gen_type_name(c->type));
+        json_num(c->level_db);
+        printf(",\"f1\":");
+        json_num(c->f1);
+        printf(",\"f2\":");
+        json_num(c->f2);
+        printf(",\"dur\":");
+        json_num(c->duration_s);
+        printf(",\"gap\":");
+        json_num(c->gap_s);
+        printf(",\"period\":");
+        json_num(c->period_ms);
+        putchar('}');
+    }
+    printf("]}\n");
+}
+
+/* Stream state, CPU, and meters / gain reduction since the previous 'dump live'. */
+static void dump_live(void)
+{
+    static ae_params_t p;            // console task only
+    ae_stats_t st;
+    ae_live_t lv;
+    usb_io_stats_t io;
+    ae_get_params(&p);
+    ae_get_stats(&st);
+    ae_read_live(&lv);
+    usb_audio_io_get_stats(&io);
+    printf("{\"spk\":%d,\"mic\":%d,\"host_clock\":%d,\"cpu\":%.1f,\"cpu_peak\":%.1f,"
+           "\"spk_ovf\":%lu,\"ticks_missed\":%lu,\"fifo_ovf\":%lu,\"clip\":[%lu,%lu],\"nodes\":[",
+           io.spk_streaming, io.mic_streaming, st.host_clock,
+           100.0f * st.cycles_avg / st.cycles_budget, 100.0f * st.cycles_max / st.cycles_budget,
+           (unsigned long)st.in_overflows, (unsigned long)st.local_ticks_missed,
+           (unsigned long)io.in_fifo_overflows, (unsigned long)io.clips[0], (unsigned long)io.clips[1]);
+    for (int n = 0; n < AE_NUM_NODES; n++) {
+        printf("%s[", n ? "," : "");
+        json_level(lv.node[n].peak);
+        putchar(',');
+        json_level(lv.node[n].rms);
+        putchar(']');
+    }
+    printf("],\"out\":[");
+    for (int o = 0; o < AE_NUM_OUT; o++) {
+        printf("%s[", o ? "," : "");
+        json_level(lv.out[o].peak);
+        putchar(',');
+        json_level(lv.out[o].rms);
+        putchar(']');
+    }
+    // per used slot: [cpu %, gain change since last poll dB, gain change peak since reset dB]
+    printf("],\"slots\":[");
+    for (int s = 0; s < AE_NUM_STRIPS; s++) {
+        printf("%s[", s ? "," : "");
+        int n = chain_length(p.strip[s].chain);
+        for (int i = 0; i < n; i++) {
+            printf("%s[%.2f,%.1f,%.1f]", i ? "," : "", 100.0f * st.slot_cycles[s][i] / st.cycles_budget,
+                   lv.gr[s][i], st.slot_gr_peak[s][i]);
+        }
+        putchar(']');
+    }
+    printf("]}\n");
+}
+
+static int cmd_dump(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "modules")) {
+        dump_modules();
+    } else if (argc == 2 && !strcmp(argv[1], "state")) {
+        dump_state();
+    } else if (argc == 2 && !strcmp(argv[1], "live")) {
+        dump_live();
+    } else {
+        printf("usage: dump modules | state | live      (one line of JSON each)\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* ======================================================================== */
 /* Registration                                                             */
 /* ======================================================================== */
 esp_err_t console_start(void)
@@ -694,6 +905,7 @@ esp_err_t console_start(void)
         { .command = "modules", .help = "List effect modules and their parameters", .func = cmd_modules },
         { .command = "scene",  .help = "Saved setups in flash: scene | scene save|load|del <name> [force]",
           .func = cmd_scene },
+        { .command = "dump",   .help = "One-line JSON for host tools: dump modules|state|live", .func = cmd_dump },
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
         ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));

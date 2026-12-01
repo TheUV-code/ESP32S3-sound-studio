@@ -65,6 +65,10 @@ static struct {
     uint32_t slot_cycles[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
     float slot_gr[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
     float slot_gr_peak[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
+    // Live view: same meters / gain reduction, cleared by every ae_read_live() (GUI polling).
+    meter_acc_t live_node[AE_NUM_NODES];
+    meter_acc_t live_out[AE_NUM_OUT];
+    float live_gr[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
 } s_stats;
 
 /* ------------------------------------------------------------------------ */
@@ -295,14 +299,13 @@ static void meter_block(meter_acc_t *m, const float *x, size_t n)
     m->count += n;
 }
 
-static void meter_merge(meter_acc_t *dst, meter_acc_t *src)
+static void meter_add(meter_acc_t *dst, const meter_acc_t *src)
 {
     if (src->peak > dst->peak) {
         dst->peak = src->peak;
     }
     dst->sumsq += src->sumsq;
     dst->count += src->count;
-    *src = (meter_acc_t) {0};
 }
 
 static ae_meter_t meter_read(const meter_acc_t *m)
@@ -336,6 +339,22 @@ void ae_get_stats(ae_stats_t *out)
     memcpy(out->slot_gr_peak, s_stats.slot_gr_peak, sizeof(out->slot_gr_peak));
     portEXIT_CRITICAL(&s_stats_mux);
     out->cycles_budget = (uint32_t)((uint64_t)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1000000ULL * AE_BLOCK / AE_SAMPLE_RATE);
+}
+
+void ae_read_live(ae_live_t *out)
+{
+    portENTER_CRITICAL(&s_stats_mux);
+    for (int i = 0; i < AE_NUM_NODES; i++) {
+        out->node[i] = meter_read(&s_stats.live_node[i]);
+    }
+    for (int i = 0; i < AE_NUM_OUT; i++) {
+        out->out[i] = meter_read(&s_stats.live_out[i]);
+    }
+    memcpy(out->gr, s_stats.live_gr, sizeof(out->gr));
+    memset(s_stats.live_node, 0, sizeof(s_stats.live_node));
+    memset(s_stats.live_out, 0, sizeof(s_stats.live_out));
+    memset(s_stats.live_gr, 0, sizeof(s_stats.live_gr));
+    portEXIT_CRITICAL(&s_stats_mux);
 }
 
 void ae_reset_stats(void)
@@ -483,10 +502,14 @@ static void process_block(bool from_ring)
         s_stats.cycles_max = cycles;
     }
     for (int n = 0; n < AE_NUM_NODES; n++) {
-        meter_merge(&s_stats.node[n], &s_dsp.m_node[n]);
+        meter_add(&s_stats.node[n], &s_dsp.m_node[n]);
+        meter_add(&s_stats.live_node[n], &s_dsp.m_node[n]);
+        s_dsp.m_node[n] = (meter_acc_t) {0};
     }
     for (int o = 0; o < AE_NUM_OUT; o++) {
-        meter_merge(&s_stats.out[o], &s_dsp.m_out[o]);
+        meter_add(&s_stats.out[o], &s_dsp.m_out[o]);
+        meter_add(&s_stats.live_out[o], &s_dsp.m_out[o]);
+        s_dsp.m_out[o] = (meter_acc_t) {0};
     }
     for (int s = 0; s < AE_NUM_STRIPS; s++) {
         for (int i = 0; i < AE_CHAIN_SLOTS; i++) {
@@ -495,6 +518,9 @@ static void process_block(bool from_ring)
             s_stats.slot_gr[s][i] = sl->gr;
             if (sl->gr < s_stats.slot_gr_peak[s][i]) {
                 s_stats.slot_gr_peak[s][i] = sl->gr;
+            }
+            if (sl->gr < s_stats.live_gr[s][i]) {
+                s_stats.live_gr[s][i] = sl->gr;
             }
         }
     }

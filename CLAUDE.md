@@ -104,6 +104,16 @@ See README.md for usage, console commands and the roadmap.
 - lab_test.py dyn: aligns with an appended chirp (tone correlation is
   ambiguous by whole periods) and measures gain as one-period RMS ratio
   (Hilbert envelopes leak across 30-40 dB steps and mis-time releases).
+- GUI (host/lab_gui.py, tkinter): talks only through the text console. Reads
+  `dump modules` (param descriptors -> controls are generated, nothing
+  per-module in the GUI), `dump state` (after structural changes / Reload) and
+  polls `dump live` every 150 ms (meters + GR since the previous poll: the
+  engine keeps a second set of accumulators, ae_read_live(), separate from the
+  'since reset' meters). Commands end with a bare LF and the reply ends at
+  the "lab> " prompt (~36 ms for dump live). Jobs with a key are coalesced
+  (slider drags send only the latest value). Keep dump output one line, JSON,
+  append-only fields; when adding console features, mirror them in dump state
+  if the GUI should show them. Detects board restarts (boot banner) and reloads.
 - Scenes: NVS namespace "scenes", blob = header (magic, version, size) +
   ae_params_t. Save/delete refused while USB streams (flash write stalls both
   cores) unless 'force'. "boot" scene is loaded before USB starts.
@@ -118,6 +128,9 @@ See README.md for usage, console commands and the roadmap.
 - Dynamics gaps: strips are mono, so no stereo-linked compression (needs a
   sidechain / link between strips); no sidechain filter; multiband
   compression would need a strip-splitting graph (crossover outputs).
+- GUI checked on hardware (scripted widget drags/clicks -> board state matches,
+  scene save/load/del, wheel dispatch, EN reset recovery); the scripts are in a
+  scratchpad, not in the repo.
 - The Phase 2/3 hardware checks (eq vs RBJ, click test, counter test, dynamics
   mirrors, filter vs butter) live only in a scratchpad - worth moving into
   host/ as a regression suite.

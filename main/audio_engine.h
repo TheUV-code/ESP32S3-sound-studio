@@ -103,6 +103,15 @@ void ae_sanitize_params(ae_params_t *p);
 void ae_get_stats(ae_stats_t *out);
 void ae_reset_stats(void);
 
+/* Meters and gain reduction since the previous ae_read_live() call (for a
+ * polling GUI); independent of the 'since reset' values in ae_stats_t. */
+typedef struct {
+    ae_meter_t node[AE_NUM_NODES];
+    ae_meter_t out[AE_NUM_OUT];
+    float gr[AE_NUM_STRIPS][AE_CHAIN_SLOTS];     // most negative gain change, dB
+} ae_live_t;
+void ae_read_live(ae_live_t *out);
+
 const char *ae_node_name(int node);
 int ae_node_from_name(const char *name);   // -1 if unknown
 
