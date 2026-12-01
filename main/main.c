@@ -1,5 +1,5 @@
 /*
- * ESP32-S3 Audio Lab - Phase 2
+ * ESP32-S3 Audio Lab - Phase 3
  *
  * USB Audio Class 2.0 device, 2 in / 2 out, 48 kHz.
  * Windows plays into the "speaker", the ESP routes/processes it together with
@@ -18,7 +18,7 @@ static const char *TAG = "main";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "ESP32-S3 Audio Lab, phase 2");
+    ESP_LOGI(TAG, "ESP32-S3 Audio Lab, phase 3");
 
     esp_err_t err = scenes_init();
     if (err != ESP_OK) {

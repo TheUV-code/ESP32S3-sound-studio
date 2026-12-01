@@ -7,11 +7,19 @@
 
 extern const ae_module_t ae_mod_gain;
 extern const ae_module_t ae_mod_eq;
+extern const ae_module_t ae_mod_comp;
+extern const ae_module_t ae_mod_limit;
+extern const ae_module_t ae_mod_gate;
+extern const ae_module_t ae_mod_filter;
 
 static const ae_module_t *const k_modules[AE_MOD_COUNT] = {
     [AE_MOD_NONE] = NULL,
     [AE_MOD_GAIN] = &ae_mod_gain,
     [AE_MOD_EQ] = &ae_mod_eq,
+    [AE_MOD_COMP] = &ae_mod_comp,
+    [AE_MOD_LIMIT] = &ae_mod_limit,
+    [AE_MOD_GATE] = &ae_mod_gate,
+    [AE_MOD_FILTER] = &ae_mod_filter,
 };
 
 const ae_module_t *ae_module_get(int id)

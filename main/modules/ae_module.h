@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define AE_MAX_PARAMS        8
-#define AE_SLOT_STATE_BYTES  512
+#define AE_SLOT_STATE_BYTES  2048       // inline per slot; big buffers (reverbs) will need PSRAM
 
 typedef enum {
     AE_PARAM_LINEAR = 0,   // smoothed linearly (dB, %, ms)
@@ -52,6 +52,9 @@ typedef struct {
     /* Process n samples of x in place. p = this block's smoothed parameters,
      * p_changed = p differs from the previous call. */
     void (*process)(void *state, const float *p, bool p_changed, float *x, int n);
+    /* Optional (dynamics): gain change in dB applied during the last block,
+     * the most negative value (<= 0). Called on the DSP task after process(). */
+    float (*readout)(void *state);
 } ae_module_t;
 
 /* Stable ids - stored in saved scenes. Append only, never renumber. */
@@ -59,6 +62,10 @@ typedef enum {
     AE_MOD_NONE = 0,
     AE_MOD_GAIN = 1,
     AE_MOD_EQ = 2,
+    AE_MOD_COMP = 3,
+    AE_MOD_LIMIT = 4,
+    AE_MOD_GATE = 5,
+    AE_MOD_FILTER = 6,
     AE_MOD_COUNT
 } ae_module_id_t;
 

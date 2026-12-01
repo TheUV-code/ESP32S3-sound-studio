@@ -63,6 +63,8 @@ static struct {
     meter_acc_t node[AE_NUM_NODES];
     meter_acc_t out[AE_NUM_OUT];
     uint32_t slot_cycles[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
+    float slot_gr[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
+    float slot_gr_peak[AE_NUM_STRIPS][AE_CHAIN_SLOTS];
 } s_stats;
 
 /* ------------------------------------------------------------------------ */
@@ -330,6 +332,8 @@ void ae_get_stats(ae_stats_t *out)
         out->out[i] = meter_read(&s_stats.out[i]);
     }
     memcpy(out->slot_cycles, s_stats.slot_cycles, sizeof(out->slot_cycles));
+    memcpy(out->slot_gr, s_stats.slot_gr, sizeof(out->slot_gr));
+    memcpy(out->slot_gr_peak, s_stats.slot_gr_peak, sizeof(out->slot_gr_peak));
     portEXIT_CRITICAL(&s_stats_mux);
     out->cycles_budget = (uint32_t)((uint64_t)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1000000ULL * AE_BLOCK / AE_SAMPLE_RATE);
 }
@@ -342,6 +346,7 @@ void ae_reset_stats(void)
     s_stats.cycles_max = 0;
     memset(s_stats.node, 0, sizeof(s_stats.node));
     memset(s_stats.out, 0, sizeof(s_stats.out));
+    memset(s_stats.slot_gr_peak, 0, sizeof(s_stats.slot_gr_peak));
     portEXIT_CRITICAL(&s_stats_mux);
 }
 
@@ -485,7 +490,12 @@ static void process_block(bool from_ring)
     }
     for (int s = 0; s < AE_NUM_STRIPS; s++) {
         for (int i = 0; i < AE_CHAIN_SLOTS; i++) {
-            s_stats.slot_cycles[s][i] = s_dsp.chain[s].slot[i].cycles;
+            const chain_slot_t *sl = &s_dsp.chain[s].slot[i];
+            s_stats.slot_cycles[s][i] = sl->cycles;
+            s_stats.slot_gr[s][i] = sl->gr;
+            if (sl->gr < s_stats.slot_gr_peak[s][i]) {
+                s_stats.slot_gr_peak[s][i] = sl->gr;
+            }
         }
     }
     portEXIT_CRITICAL(&s_stats_mux);

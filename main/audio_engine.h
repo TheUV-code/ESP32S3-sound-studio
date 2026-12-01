@@ -79,6 +79,8 @@ typedef struct {
     ae_meter_t node[AE_NUM_NODES];
     ae_meter_t out[AE_NUM_OUT];
     uint32_t slot_cycles[AE_NUM_STRIPS][AE_CHAIN_SLOTS];   // smoothed, 0 = bypassed / empty
+    float slot_gr[AE_NUM_STRIPS][AE_CHAIN_SLOTS];          // dynamics gain reduction, last block, dB
+    float slot_gr_peak[AE_NUM_STRIPS][AE_CHAIN_SLOTS];     // most negative since last reset, dB
 } ae_stats_t;
 
 /* Receives each processed block, interleaved stereo float, from the DSP task. */

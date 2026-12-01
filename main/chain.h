@@ -34,6 +34,7 @@ typedef struct {
     float wet;                      // 0 = fully bypassed, 1 = fully processed
     float cur[AE_MAX_PARAMS];       // smoothed parameters
     uint32_t cycles;                // smoothed CPU cycles per block
+    float gr;                       // dynamics: gain change in dB during the last block (<= 0)
     uint64_t state[AE_SLOT_STATE_BYTES / sizeof(uint64_t)];
 } chain_slot_t;
 

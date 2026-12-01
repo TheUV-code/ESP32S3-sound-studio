@@ -17,6 +17,7 @@ bringup/**/*.csv
 *.npy
 
 # Editors / OS
+.cache/
 .vscode/
 .idea/
 .DS_Store

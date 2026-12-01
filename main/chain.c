@@ -117,6 +117,7 @@ void chain_process(chain_t *c, const ae_slot_params_t cfg[AE_CHAIN_SLOTS], float
         if (sl->wet == 0.0f && wet_tgt == 0.0f) {
             sl->live = false;               // fully bypassed: untouched, bit-exact, free
             sl->cycles = 0;
+            sl->gr = 0.0f;
             continue;
         }
 
@@ -152,6 +153,7 @@ void chain_process(chain_t *c, const ae_slot_params_t cfg[AE_CHAIN_SLOTS], float
             }
         }
         sl->wet = w1;
+        sl->gr = m->readout ? m->readout(sl->state) : 0.0f;
 
         uint32_t cyc = esp_cpu_get_cycle_count() - t0;
         sl->cycles = sl->cycles ? sl->cycles + ((int32_t)(cyc - sl->cycles) >> 5) : cyc;

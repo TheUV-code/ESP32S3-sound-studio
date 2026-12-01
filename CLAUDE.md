@@ -13,7 +13,7 @@ See README.md for usage, console commands and the roadmap.
 - Two USB ports: "UART" (CP2102, flashing + console on UART0) and "USB"
   (native OTG = the audio device). Both plugged into the Windows PC.
 
-## Status (Phases 1 and 2 verified on hardware, 2026-12-01)
+## Status (Phases 1-3 verified on hardware, 2026-12-01)
 - Builds with zero warnings on ESP-IDF v5.3.5 (Phase 1 also on v5.5.6;
   Phase 2 not yet built there). 16-bit verified on hardware; 24-bit formats
   built in Phase 1 but are untested on hardware.
@@ -41,6 +41,15 @@ See README.md for usage, console commands and the roadmap.
   freq glides clean; `eq type` switch and strip `delay` jumps click (STEP).
   eq band ~1,570 cycles/block; 32 bands = 27.6 % of core 1. Scenes: save,
   refuse-while-streaming, load, boot scene across reset all work (~1.4 KB each).
+- Phase 3 verified on hardware: comp / gate / limit outputs equal float32
+  Python mirrors of the algorithms within 0.5-1.8 LSB (sample by sample,
+  incl. knee, rms, hold, lookahead). comp static curve = formula within
+  0.0013 dB; burst timings = mirror expectations within ~1 ms (e.g. attack 5 ms
+  -> 63 % at 5.19 ms; limiter release 31.90 vs 31.96 ms). Limiter output never
+  above ceiling. filter = scipy butter (median <= 0.004 dB; odd orders
+  included); LR24 LP+HP sum flat within 0.010 dB. Dynamics below threshold
+  and limiter below ceiling are BIT-EXACT. CPU with pink noise: comp 9.3k
+  (rms 16.2k), limit 5.0k, gate 4.6k, filter lr48 4.2k cycles/block.
 
 ## Key design decisions
 - Core 0: TinyUSB + UAC tasks + console. Core 1: DSP task only.
@@ -78,18 +87,40 @@ See README.md for usage, console commands and the roadmap.
   the RBJ cookbook responses (< 0.002 dB in float32, checked offline incl.
   20 Hz), accurate at low f, stable under modulation; peak/shelf at 0 dB is
   bit-exact (m1 = m2 = 0).
+- Dynamics (modules/dyn_util.h): level = peak held over the last 20 blocks
+  (instant attack; static curve exact above ~50 Hz; release starts up to
+  20 ms late). log2/exp2 are polynomial approximations (newlib's cost
+  hundreds of cycles); level dB and linear gain are cached and the gain
+  smoother snaps within 1e-4 dB so steady states hit the cache. Module
+  readout() returns the block's gain reduction -> chain listing (current and
+  peak since `reset`). Limiter: required gain r = ceil/|x|, moving min over
+  L = lookahead+1 (monotonic deque) then moving average over L, applied to
+  input delayed L-1 -> provably <= ceiling; final clamp for rounding.
+- filter: Butterworth sections Q = 1/(2cos(phi)), phi = (2k-1)pi/2N (even N)
+  or k*pi/N (odd N, plus one-pole); LR = Butterworth(N/2) twice. Odd-order
+  bug was caught offline against scipy butter - keep that check for changes.
+- Slot state is 2 KB inline (limiter lookahead buffers); internal heap
+  ~182 KB free with the four chains allocated.
+- lab_test.py dyn: aligns with an appended chirp (tone correlation is
+  ambiguous by whole periods) and measures gain as one-period RMS ratio
+  (Hilbert envelopes leak across 30-40 dB steps and mis-time releases).
 - Scenes: NVS namespace "scenes", blob = header (magic, version, size) +
   ae_params_t. Save/delete refused while USB streams (flash write stalls both
   cores) unless 'force'. "boot" scene is loaded before USB starts.
 
-## Next (Phase 3)
+## Next (Phase 4)
 - Known rough edges: STEP params (eq type) and strip delay jump instantly and
   click; `rm`/`clear`/scene load are not crossfaded. Possible fix: duck the
   slot through dry (wet -> 0, apply, wet -> 1) on STEP changes.
-- Modules: multi-band / higher-order EQ, Linkwitz-Riley crossovers, gate,
-  compressor/limiter, expander. Then delays/modulation/reverb (needs an
-  allocation hook for PSRAM buffers, run on core 0 before the slot goes
-  live), then FFT-based effects.
+- Phase 4: delays (fractional, ping-pong), chorus/flanger/phaser, reverb,
+  short convolution - needs an allocation hook for PSRAM buffers, run on
+  core 0 before the slot goes live. Then FFT-based effects.
+- Dynamics gaps: strips are mono, so no stereo-linked compression (needs a
+  sidechain / link between strips); no sidechain filter; multiband
+  compression would need a strip-splitting graph (crossover outputs).
+- The Phase 2/3 hardware checks (eq vs RBJ, click test, counter test, dynamics
+  mirrors, filter vs butter) live only in a scratchpad - worth moving into
+  host/ as a regression suite.
 - Base graph costs ~14k cycles/block (5.9 %) with nothing active; worth
   profiling (meters, 4 PSRAM delay lines always written, mix matrices).
 - Keep `status` CPU-load numbers in view; budget is 240k cycles per block.

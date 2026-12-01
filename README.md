@@ -1,4 +1,4 @@
-# ESP32-S3 Audio Lab — Phase 2
+# ESP32-S3 Audio Lab — Phase 3
 
 A USB audio test bench. Windows sees a 2-in/2-out USB sound card
 ("ESP32-S3 Audio Lab"). Whatever Windows plays into its **speaker** goes
@@ -9,7 +9,10 @@ Phase 1 = the plumbing: bit-exact loopback, routing matrix, generators,
 meters, CPU profiler, serial console, and a Python measurement script.
 Phase 2 = the effect framework: every strip runs a chain of up to 8 effect
 modules with bypass, smoothed parameters and per-slot CPU readout; whole
-setups are saved as scenes in flash. First modules: `gain` and `eq`.
+setups are saved as scenes in flash.
+Phase 3 = dynamics and steep filters: `comp`, `limit`, `gate` (with live
+gain-reduction readout) and `filter` (Butterworth / Linkwitz-Riley up to
+48 dB/oct, for crossovers), plus `lab_test.py dyn` to measure them.
 
 Target board: **ESP32-S3-DevKitC-1 v1.1, N32R8V** (WROOM-2, 32 MB octal flash,
 8 MB octal PSRAM, 1.8 V SPI).
@@ -93,6 +96,8 @@ chain s0 1 freq 120 q 2                      set parameters (smoothed, several a
 chain s0 1 off | on                          bypass (10 ms crossfade) / back in
 chain s0 1 default                           parameters back to defaults
 chain s0 move 1 0 | rm 1 | clear
+chain s0 add comp threshold -24 ratio 4 attack 5 release 120
+chain s0 add limit ceiling -1 lookahead 48     brickwall, 1 ms lookahead
 
 scene                        list saved scenes
 scene save mytest            save the whole setup (routing, strips, chains, gens)
@@ -125,13 +130,31 @@ Gain changes are smoothed (~5 ms) so they don't click; at exactly 0 dB the path 
   loading a scene are immediate.
 * **Editing keeps state**: every module instance has an id, so inserting,
   removing or moving one module doesn't reset the others.
-* **CPU**: `chain s0` shows each slot's cost. An `eq` band is ~1,570 cycles per
-  block (0.65 % of core 1); 32 bands on all strips run at ~28 %.
+* **CPU**: `chain s0` shows each slot's cost (dynamics also show gain
+  reduction: current and peak since `reset`). Cycles per 1 ms block, with pink
+  noise keeping the dynamics busy (budget 240,000):
+
+  | gain | eq | filter lr48 | gate | limit (lookahead 48) | comp peak | comp rms |
+  |---|---|---|---|---|---|---|
+  | 530 | 1,580 | 4,160 | 4,610 | 5,020 | 9,340 | 16,210 |
+
+  One of each on a strip = 24.5 % of core 1. On a steady signal the dynamics
+  modules get cheaper (comp ~3,900): the level and gain conversions are cached.
 
 | Module | Parameters |
 |---|---|
 | `gain` | `gain` −80…+24 dB, `invert` off/on. 0 dB not inverted is bit-exact. |
 | `eq` | `type` peak / lowshelf / highshelf / lowpass / highpass / bandpass / notch / allpass, `freq` 10 Hz…23 kHz, `q` 0.1…40, `gain` ±30 dB (peak and shelves). Trapezoidal SVF: same response as the RBJ cookbook biquads, accurate at low frequencies. Peak/shelf at 0 dB is bit-exact. |
+| `filter` | `type` lowpass / highpass, `freq`, `slope` 6…48 dB/oct, `align` bw (Butterworth) / lr (Linkwitz-Riley, −6 dB at `freq`; odd orders round up). Same response as `scipy.signal.butter`. An lr lowpass and highpass at the same `freq` sum flat (LR24, LR48; invert one side for LR12 / LR36). |
+| `comp` | `threshold` −80…0 dB, `ratio` 1…100, `knee` 0…30 dB, `attack` 0.05…500 ms, `release` 1…5000 ms, `makeup` −20…40 dB, `detect` peak / rms. Gain computed in dB (soft knee), smoothed on the gain. Times are 63 % of a step. Below threshold with no makeup: bit-exact. |
+| `limit` | `ceiling` −40…0 dB, `release` 1…5000 ms, `lookahead` 0…96 samples. Brickwall: the output never exceeds the ceiling. Delays the signal by `lookahead` samples. Below the ceiling: bit-exact (delayed). |
+| `gate` | `threshold` −100…0 dB, `ratio` 1…100 (2 = gentle expander, 100 = gate), `range` 0…100 dB, `attack` (opening), `hold` 0…2000 ms, `release` (closing). Starts closed. Open: bit-exact. |
+
+Level detection (`comp` peak, `gate`): the peak over the last ~20 ms, so a
+steady tone reads its true peak and the static curve is exact for anything
+above ~50 Hz. The release therefore starts up to 20 ms after the level drops
+(a 100 ms release reaches 63 % after ~120 ms). `comp` rms: 10 ms mean square;
+a sine reads 3 dB below its peak.
 
 ### Scenes
 
@@ -150,8 +173,10 @@ misread.
    stored in scenes) and add it to the table in `modules.c`.
 3. Add the source file to `main/CMakeLists.txt`.
 
-State must fit in `AE_SLOT_STATE_BYTES` (512); large buffers (delay lines,
-reverbs) need an allocation hook, planned for Phase 4.
+State must fit in `AE_SLOT_STATE_BYTES` (2 KB); large buffers (delay lines,
+reverbs) need an allocation hook, planned for Phase 4. Dynamics modules can
+add a `readout()` that returns the block's gain reduction for the `chain`
+listing; `modules/dyn_util.h` has the shared detector and fast dB math.
 
 ## 5. Measuring on Windows
 
@@ -178,6 +203,14 @@ python host/lab_console.py --port COMx "preset abL" status   # drive the board c
 | Effect response (A/B) | `preset abL`, then change `strip s0 …` | `lab_test.py tf --ref micL --chan L --out s0` | flat 0 dB at defaults; −6 dB after `strip s0 gain -6`, 180° after `pol inv` |
 | EQ response | `preset abL`, `chain s0 add eq gain 6 q 1` | `lab_test.py tf --ref micL --smooth 0 --level -24 --out eq` | +6 dB bell at 1 kHz; matches the RBJ formula within ~0.02 dB |
 | Bypass is bit-exact | `preset fx`, chains bypassed or empty | `lab_test.py null` | `BIT-EXACT` |
+| Dynamics static curve | `preset abL`, `chain s0 add comp` | `lab_test.py dyn --mode curve` | level in vs out per step (sine peak dBFS), gain change, true output peak |
+| Attack / release | same | `lab_test.py dyn --mode burst --lo -40 --hi -10` | gain over time; 63 % / 90 % times after each step |
+| Crossover sums flat | s0: `filter type lowpass slope 24 align lr`, s1: same `highpass`; `route in s1 spkR off`, `route in s1 spkL 0`, `route out R s1 0` | `lab_test.py tf --ref micL` | 0 dB ± 0.01 dB, allpass phase |
+
+`dyn` times its steps with a broadband chirp it appends after the measurement
+(a tone alone is ambiguous by whole periods), reports the module's latency
+(e.g. a limiter's lookahead) and measures gain as a one-period RMS ratio,
+so time resolution is ~1 period (1 ms at the default 1 kHz).
 | Effect response, no PC playback | `gen A sweep 20 20000 5 1 -12`, `preset genfx` | `lab_test.py tf --ref micL --no-play --out s2` | same, driven by the on-board sweep |
 | Plain capture | anything | `lab_test.py record --seconds 10 --out cap.wav` | |
 
@@ -210,8 +243,9 @@ Core 0: TinyUSB, UAC tasks, console. Core 1: DSP only.
 1. **Phase 1** — pass-through, routing, generators, meters, profiler. ✔ (verified on hardware)
 2. **Phase 2** — strip framework: per-strip chain of up to 8 modules with bypass, smoothed
    parameters, scenes in NVS; first modules `gain` and `eq`. ✔ (verified on hardware)
-3. **Phase 3** — more EQ (multi-band, higher-order HP/LP), Linkwitz-Riley
-   crossovers, noise gate, compressor/limiter, expander.
+3. **Phase 3** — compressor, brickwall limiter, gate/expander, Butterworth /
+   Linkwitz-Riley filters up to 48 dB/oct, gain-reduction readout,
+   `lab_test.py dyn`. ✔ (verified on hardware)
 4. **Phase 4** — delays (fractional, ping-pong), chorus/flanger/phaser, Freeverb → 8-line FDN,
    short convolution (partitioned FFT) using PSRAM.
 5. **Phase 5** — FFT analyzer streamed to the PC, spectral gate / noise reduction, vocoder.
@@ -224,7 +258,8 @@ main/main.c            startup
 main/audio_engine.*    DSP task, routing, strips, meters, profiler, clocking
 main/chain.*           effect chain runtime: smoothing, bypass crossfade, instance ids, CPU per slot
 main/scenes.*          scenes in NVS
-main/modules/          effect module API (ae_module.h), registry, gain, eq
+main/modules/          effect module API (ae_module.h), registry, gain, eq, filter, comp, limit, gate,
+                       dyn_util.h (level detector, fast log2/exp2)
 main/usb_audio_io.*    UAC callbacks, sample-format conversion, IN FIFO writer
 main/generators.*      sine / log sweep / white / pink / impulse
 main/console_cmds.*    serial console

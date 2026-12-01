@@ -267,6 +267,144 @@ def cmd_tf(args):
     print(f"  -> {base}.png")
 
 
+def _plot(path, panels):
+    """panels: list of (xlabel, ylabel, [(x, y, label), ...])"""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("(matplotlib not installed - CSV only)")
+        return
+    fig, ax = plt.subplots(len(panels), 1, figsize=(10, 4 * len(panels)), squeeze=False)
+    for a, (xl, yl, lines) in zip(ax[:, 0], panels):
+        for x, y, label in lines:
+            a.plot(x, y, label=label)
+        a.set_xlabel(xl)
+        a.set_ylabel(yl)
+        a.grid(True, alpha=0.3)
+        a.legend()
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    print(f"  -> {path}")
+
+
+def _envelope_db(x, f0):
+    """Sine amplitude from the RMS over one period (centred). Unlike a Hilbert
+    envelope it doesn't leak a loud segment into a following quiet one (the
+    Hilbert kernel decays only as 1/t), so gain steps of 30-40 dB time correctly.
+    Time resolution ~ one period."""
+    k = max(2, int(round(FS / f0)))
+    ms = np.convolve(x * x, np.ones(k) / k, mode="same")
+    return 10 * np.log10(np.maximum(2 * ms, 1e-18))
+
+
+def cmd_dyn(args):
+    """Dynamics, A/B like tf --ref micL: micL = dry, micR = processed (board: preset abL)."""
+    f0, chans = args.freq, {"L": [0], "R": [1], "both": [0, 1]}[args.chan]
+
+    if args.mode == "curve":
+        levels = np.arange(args.lo, args.hi + 1e-9, args.step)
+        n_step = int(args.dwell * FS)
+        t = np.arange(n_step * len(levels)) / FS
+        amp = np.repeat(10 ** (levels / 20), n_step)
+        x = amp * np.sin(2 * np.pi * f0 * t)
+    else:
+        n_lo, n_hi, n_end = int(1.0 * FS), int(args.dwell * FS), int((args.dwell + 0.5) * FS)
+        amp = np.concatenate([np.full(n_lo, 10 ** (args.lo / 20)), np.full(n_hi, 10 ** (args.hi / 20)),
+                              np.full(n_end, 10 ** (args.lo / 20))])
+        x = amp * np.sin(2 * np.pi * f0 * np.arange(len(amp)) / FS)
+
+    # Timing marker after the measurement: a tone correlates with itself every
+    # period, so alignment (recording lag, processing latency) uses a short
+    # broadband chirp instead. It comes after all measurement windows.
+    n_meas = len(x)
+    gap = np.zeros(int(0.3 * FS))
+    chirp = log_sweep(300, 8000, 0.03, args.hi)
+    x = np.concatenate([x, gap, chirp, np.zeros(int(0.1 * FS))])
+    sig = np.zeros((len(x), 2))
+    for c in chans:
+        sig[:, c] = x
+    out, rec = play_and_record(args, sig.astype("float32"))
+    rec = rec.astype(float)
+    dry, wet = rec[:, 0], rec[:, 1]
+    pad = int(0.6 * FS)                                           # play_and_record's leading silence
+    marker = np.zeros(len(out))
+    m0 = pad + n_meas + len(gap)
+    marker[m0:m0 + len(chirp)] = chirp
+    lag = find_lag(marker, dry)                                   # recording latency
+    start = pad + lag
+    win = slice(max(start + m0 - pad - int(0.02 * FS), 0), start + m0 - pad + len(chirp) + int(0.02 * FS))
+    skew = find_lag(dry[win], wet[win])                           # processing latency (e.g. lookahead)
+    if 0 < skew < int(0.01 * FS):
+        wet = np.roll(wet, -skew)
+    else:
+        skew = 0
+
+    if args.mode == "curve":
+        rows = []
+        for k, lv in enumerate(levels):
+            a = start + k * n_step + int(0.5 * n_step)
+            b = start + k * n_step + int(0.95 * n_step)
+            rd, rw = np.sqrt(np.mean(dry[a:b] ** 2)), np.sqrt(np.mean(wet[a:b] ** 2))
+            pk = np.max(np.abs(wet[a:b]))
+            lin = 20 * np.log10(max(rd, 1e-12) * np.sqrt(2))      # sine peak level, dBFS
+            lout = 20 * np.log10(max(rw, 1e-12) * np.sqrt(2))
+            rows.append((lin, lout, lout - lin, 20 * np.log10(max(pk, 1e-12))))
+        rows = np.array(rows)
+        print(f"{'in dBFS':>8} {'out dBFS':>9} {'gain dB':>8} {'out peak':>9}   (sine peak levels, {f0:g} Hz)")
+        for r in rows:
+            print(f"{r[0]:8.2f} {r[1]:9.2f} {r[2]:+8.2f} {r[3]:9.2f}")
+        print(f"max output sample over the whole run: {20 * np.log10(np.max(np.abs(wet[start:start + n_meas])) + 1e-12):.2f} dBFS"
+              + (f"   (processing latency {skew} samples)" if skew else ""))
+        np.savetxt(f"{args.out}.csv", rows, delimiter=",",
+                   header="in_dbfs,out_dbfs,gain_db,out_peak_dbfs", comments="")
+        print(f"  -> {args.out}.csv")
+        _plot(f"{args.out}.png", [
+            ("input level [dBFS]", "output level [dBFS]",
+             [(rows[:, 0], rows[:, 1], "measured"), (rows[:, 0], rows[:, 0], "1:1")]),
+            ("input level [dBFS]", "gain change [dB]", [(rows[:, 0], rows[:, 2], "measured")]),
+        ])
+        return
+
+    # burst: gain(t) = wet / dry envelope
+    g = _envelope_db(wet, f0) - _envelope_db(dry, f0)
+    t_up, t_dn = start + n_lo, start + n_lo + n_hi
+
+    def steady(a, b):
+        return float(np.median(g[a:b]))
+
+    g0 = steady(t_up - int(0.3 * FS), t_up - int(0.02 * FS))
+    g1 = steady(t_dn - int(0.2 * n_hi), t_dn - int(0.01 * FS))
+    g2 = steady(t_dn + n_end - int(0.3 * FS), t_dn + n_end - int(0.02 * FS))
+
+    def crossing(t0, ga, gb, frac, limit):
+        target = ga + frac * (gb - ga)
+        seg = g[t0:t0 + limit]
+        hit = np.nonzero((seg - target) * np.sign(gb - ga) >= 0)[0]
+        return 1000.0 * hit[0] / FS if len(hit) else float("nan")
+
+    lim_up, lim_dn = n_hi - int(0.01 * FS), n_end - int(0.02 * FS)
+    print(f"steady gain: before {g0:+.2f} dB, during burst {g1:+.2f} dB, after {g2:+.2f} dB")
+    for name, t0, ga, gb, lim in (("step up  ", t_up, g0, g1, lim_up), ("step down", t_dn, g1, g2, lim_dn)):
+        if abs(gb - ga) < 0.5:
+            print(f"{name}: gain changes by {gb - ga:+.2f} dB - nothing to time")
+            continue
+        print(f"{name}: gain {ga:+.2f} -> {gb:+.2f} dB, 63 % after {crossing(t0, ga, gb, 0.632, lim):.2f} ms, "
+              f"90 % after {crossing(t0, ga, gb, 0.9, lim):.2f} ms")
+    print(f"max output sample: {20 * np.log10(np.max(np.abs(wet[start:start + n_meas])) + 1e-12):.2f} dBFS"
+          + (f"   (processing latency {skew} samples)" if skew else ""))
+    win = int(args.ir_ms * FS / 1000)
+    tt = (np.arange(-int(0.005 * FS), win) / FS) * 1000
+    _plot(f"{args.out}.png", [
+        ("time after step up [ms]", "gain [dB]", [(tt, g[t_up - int(0.005 * FS):t_up + win], "gain")]),
+        ("time after step down [ms]", "gain [dB]", [(tt, g[t_dn - int(0.005 * FS):t_dn + win], "gain")]),
+    ])
+    np.savetxt(f"{args.out}.csv", np.column_stack([np.arange(len(g)) / FS - start / FS, g]),
+               delimiter=",", header="time_s,gain_db", comments="")
+    print(f"  -> {args.out}.csv")
+
+
 def cmd_record(args):
     from scipy.io import wavfile
     rec = record_only(args, args.seconds)
@@ -278,7 +416,7 @@ def cmd_record(args):
 # --------------------------------------------------------------------------
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["devices", "null", "latency", "tf", "record"])
+    p.add_argument("command", choices=["devices", "null", "latency", "tf", "dyn", "record"])
     p.add_argument("--device", default=None,
                    help=f"substring of the device name (default: tries {' / '.join(DEVICE_HINTS)})")
     p.add_argument("--hostapi", default=DEFAULT_HOSTAPI,
@@ -293,14 +431,35 @@ def main():
     p.add_argument("--f2", type=float, default=20000.0)
     p.add_argument("--level", type=float, default=-12.0, help="sweep level dBFS")
     p.add_argument("--smooth", type=float, default=24, help="1/N octave smoothing, 0 = off")
-    p.add_argument("--ir-ms", type=float, default=50.0, help="impulse response length to plot")
-    p.add_argument("--out", default="tf")
+    p.add_argument("--ir-ms", type=float, default=50.0, help="tf: impulse response length to plot; "
+                   "dyn burst: ms shown after each step")
+    p.add_argument("--out", default=None, help="output file stem (default: the command name)")
+    g = p.add_argument_group("dyn (board: preset abL, dynamics module in s0)")
+    g.add_argument("--mode", choices=["curve", "burst"], default="curve",
+                   help="curve: stepped tone, level in vs out; burst: low->high->low, attack/release times")
+    g.add_argument("--freq", type=float, default=1000.0, help="tone frequency")
+    g.add_argument("--lo", type=float, default=None, help="curve: first level (-60); burst: low level (-40) dBFS")
+    g.add_argument("--hi", type=float, default=None, help="curve: last level (0); burst: high level (-10) dBFS")
+    g.add_argument("--step", type=float, default=2.0, help="curve: level step dB")
+    g.add_argument("--dwell", type=float, default=None,
+                   help="curve: seconds per level (0.4); burst: seconds high and low again (1.0)")
     args = p.parse_args()
+    if args.out is None:
+        args.out = args.command if args.command != "dyn" else f"dyn_{args.mode}"
+    curve = args.mode == "curve"
+    if args.lo is None:
+        args.lo = -60.0 if curve else -40.0
+    if args.hi is None:
+        args.hi = 0.0 if curve else -10.0
+    if args.dwell is None:
+        args.dwell = 0.4 if curve else 1.0
+    if args.command == "dyn" and args.hi > 0:
+        sys.exit("--hi above 0 dBFS would clip on the way in")
 
     if sd is None:
         sys.exit("sounddevice / PortAudio not available: pip install sounddevice")
     {"devices": cmd_devices, "null": cmd_null, "latency": cmd_latency,
-     "tf": cmd_tf, "record": cmd_record}[args.command](args)
+     "tf": cmd_tf, "dyn": cmd_dyn, "record": cmd_record}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -357,17 +357,22 @@ usage:
 /* ======================================================================== */
 /* chain / modules                                                          */
 /* ======================================================================== */
-static void print_slot(int i, const ae_slot_params_t *sl, uint32_t cycles, uint32_t budget)
+/* st == NULL: print the configuration only (right after an edit). */
+static void print_slot(int s, int i, const ae_slot_params_t *sl, const ae_stats_t *st)
 {
     const ae_module_t *m = ae_module_get(sl->type);
     char buf[24];
-    printf("  [%d] %-5s %-3s", i, m->name, sl->bypass ? "off" : "on");
+    printf("  [%d] %-6s %-3s", i, m->name, sl->bypass ? "off" : "on");
     for (int k = 0; k < m->n_params; k++) {
         ae_param_format(&m->params[k], sl->p[k], buf, sizeof(buf));
         printf("  %s %s", m->params[k].name, buf);
     }
-    if (cycles) {
-        printf("   [%.2f%% cpu, %lu cyc]", 100.0f * cycles / budget, (unsigned long)cycles);
+    if (st && st->slot_cycles[s][i]) {
+        if (m->readout) {
+            printf("   GR %5.1f dB (peak %5.1f)", st->slot_gr[s][i], st->slot_gr_peak[s][i]);
+        }
+        printf("   [%.2f%% cpu, %lu cyc]", 100.0f * st->slot_cycles[s][i] / st->cycles_budget,
+               (unsigned long)st->slot_cycles[s][i]);
     }
     printf("\n");
 }
@@ -378,7 +383,7 @@ static void print_chain(int s, const ae_params_t *p, const ae_stats_t *st)
     int n = chain_length(c);
     printf("s%d:%s\n", s, n ? "" : " (empty)");
     for (int i = 0; i < n; i++) {
-        print_slot(i, &c[i], st->slot_cycles[s][i], st->cycles_budget);
+        print_slot(s, i, &c[i], st);
     }
 }
 
@@ -490,7 +495,7 @@ static int cmd_chain(int argc, char **argv)
         memmove(&c[at + 1], &c[at], (size_t)(n - at) * sizeof(*c));
         c[at] = ns;
         ae_set_params(&p);
-        print_slot(at, &c[at], 0, st.cycles_budget);
+        print_slot(s, at, &c[at], NULL);
         return 0;
     }
     if (!strcmp(op, "rm") && argc == 4) {
@@ -535,7 +540,7 @@ static int cmd_chain(int argc, char **argv)
     ae_slot_params_t *sl = &c[i];
     const ae_module_t *m = ae_module_get(sl->type);
     if (argc == 3) {
-        print_slot(i, sl, st.slot_cycles[s][i], st.cycles_budget);
+        print_slot(s, i, sl, &st);
         print_param_help(m);
         return 0;
     }
@@ -549,7 +554,7 @@ static int cmd_chain(int argc, char **argv)
         return 1;
     }
     ae_set_params(&p);
-    print_slot(i, sl, 0, st.cycles_budget);
+    print_slot(s, i, sl, NULL);
     return 0;
 
 usage:

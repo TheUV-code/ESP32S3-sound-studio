@@ -10,6 +10,10 @@ idf_component_register(
         "modules/modules.c"
         "modules/mod_gain.c"
         "modules/mod_eq.c"
+        "modules/mod_comp.c"
+        "modules/mod_limit.c"
+        "modules/mod_gate.c"
+        "modules/mod_filter.c"
     INCLUDE_DIRS "." "modules"
     PRIV_REQUIRES console esp_timer esp_driver_uart nvs_flash
 )
