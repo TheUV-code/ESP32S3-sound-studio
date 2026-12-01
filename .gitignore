@@ -1,0 +1,23 @@
+# ESP-IDF build output and generated config (sdkconfig.defaults is the source of truth)
+build/
+sdkconfig
+sdkconfig.old
+
+# Fetched by the component manager on first build (versions pinned in dependencies.lock)
+managed_components/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Measurement output: raw CSVs are ~17 MB each; keep the PNG plots
+bringup/**/*.csv
+*.wav
+*.npy
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,10 @@
+dependencies:
+  idf: ">=5.3"
+  # Pinned to 1.3.x: usb_audio_io.c relies on how this version drives the mic
+  # endpoint (see the comment above uac_input_cb). Re-test before bumping.
+  espressif/usb_device_uac: "~1.3.2"
+  # Same range usb_device_uac pulls in; listed here so main can include tusb.h
+  # (the DSP task writes straight into the TinyUSB IN FIFO).
+  espressif/tinyusb: "^0.19.0~3"
+  # Not used by Phase 1 code yet; Phase 2+ (EQ, FIR, FFT) builds on it.
+  espressif/esp-dsp: "^1.8.0"
